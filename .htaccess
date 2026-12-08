@@ -1,0 +1,12 @@
+# Eventre Project URL & Security Configuration
+Options -Indexes
+
+<IfModule mod_rewrite.c>
+    RewriteEngine On
+    # Redirect legacy .html requests to .php in the same directory
+    RewriteCond %{REQUEST_FILENAME} !-f
+    RewriteCond %{REQUEST_URI} ^(.*)/([A-Za-z0-9_-]+)\.html$
+    RewriteRule ^ %1/%2.php [R=302,L]
+</IfModule>
+
+DirectoryIndex index.php index.html
