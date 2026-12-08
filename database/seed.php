@@ -7,8 +7,62 @@
 
 require_once __DIR__ . '/../config/db.php';
 
+/**
+ * Load key=value pairs from an optional local .env file without overwriting real env vars.
+ */
+function load_optional_env_file(string $path): void
+{
+    if (!is_file($path) || !is_readable($path)) {
+        return;
+    }
+
+    $lines = file($path, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
+    if ($lines === false) {
+        return;
+    }
+
+    foreach ($lines as $line) {
+        $trimmed = trim($line);
+        if ($trimmed === '' || str_starts_with($trimmed, '#') || !str_contains($trimmed, '=')) {
+            continue;
+        }
+        [$key, $value] = explode('=', $trimmed, 2);
+        $key = trim($key);
+        $value = trim($value, " \t\n\r\0\x0B\"'");
+        if ($key !== '' && getenv($key) === false && !isset($_ENV[$key])) {
+            $_ENV[$key] = $value;
+        }
+    }
+}
+
+/**
+ * Read a required environment variable for seeding.
+ */
+function require_seed_env(string $key): string
+{
+    $val = getenv($key);
+    if ($val === false && isset($_ENV[$key])) {
+        $val = $_ENV[$key];
+    }
+    if ($val === false && isset($_SERVER[$key])) {
+        $val = $_SERVER[$key];
+    }
+
+    $password = is_string($val) ? trim($val) : '';
+    if ($password === '') {
+        throw new RuntimeException(
+            "Missing required environment variable '{$key}'. Set {$key} before running database/seed.php."
+        );
+    }
+
+    return $password;
+}
+
 function seed_database(): void
 {
+    load_optional_env_file(__DIR__ . '/.env');
+    load_optional_env_file(__DIR__ . '/../.env');
+
     $pdo = db();
 
     // 1. Seed Categories
@@ -33,35 +87,57 @@ function seed_database(): void
         $catMap[$row['slug']] = (int) $row['id'];
     }
 
-    // 2. Seed Users (Admin + Demo User) using secure password_hash()
+    // 2. Seed Users (Admin + Demo User) from environment variables using password_hash()
+    $demoAccounts = [
+        [
+            'full_name' => 'System Administrator',
+            'email' => 'admin@eventre.lk',
+            'phone' => '0771000001',
+            'country' => 'Sri Lanka',
+            'address' => 'Colombo 01, Sri Lanka',
+            'env_key' => 'EVENTRE_ADMIN_PASSWORD',
+            'role' => 'admin',
+            'status' => 'active',
+            'avatar' => 'images/speakers/speaker-thumb-one.jpg',
+        ],
+        [
+            'full_name' => 'Kasun Perera',
+            'email' => 'user@eventre.lk',
+            'phone' => '0771234567',
+            'country' => 'Sri Lanka',
+            'address' => '45 Galle Road, Colombo 03',
+            'env_key' => 'EVENTRE_USER_PASSWORD',
+            'role' => 'user',
+            'status' => 'active',
+            'avatar' => 'images/speakers/speaker-thumb-two.jpg',
+        ],
+    ];
+
+    $existsStmt = $pdo->prepare('SELECT id FROM users WHERE email = ? LIMIT 1');
     $userStmt = $pdo->prepare(
         'INSERT IGNORE INTO users (full_name, email, phone, country, address, password_hash, role, status, avatar)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
     );
 
-    $userStmt->execute([
-        'System Administrator',
-        'admin@eventre.lk',
-        '0771000001',
-        'Sri Lanka',
-        'Colombo 01, Sri Lanka',
-        password_hash('Admin@1234', PASSWORD_DEFAULT),
-        'admin',
-        'active',
-        'images/speakers/speaker-thumb-one.jpg',
-    ]);
+    foreach ($demoAccounts as $account) {
+        $existsStmt->execute([$account['email']]);
+        if ($existsStmt->fetch()) {
+            continue;
+        }
 
-    $userStmt->execute([
-        'Kasun Perera',
-        'user@eventre.lk',
-        '0771234567',
-        'Sri Lanka',
-        '45 Galle Road, Colombo 03',
-        password_hash('User@1234', PASSWORD_DEFAULT),
-        'user',
-        'active',
-        'images/speakers/speaker-thumb-two.jpg',
-    ]);
+        $plainPassword = require_seed_env($account['env_key']);
+        $userStmt->execute([
+            $account['full_name'],
+            $account['email'],
+            $account['phone'],
+            $account['country'],
+            $account['address'],
+            password_hash($plainPassword, PASSWORD_DEFAULT),
+            $account['role'],
+            $account['status'],
+            $account['avatar'],
+        ]);
+    }
 
     // 3. Seed Events
     $events = [
@@ -195,6 +271,11 @@ function seed_database(): void
 }
 
 if (PHP_SAPI === 'cli' && realpath($_SERVER['SCRIPT_FILENAME'] ?? '') === __FILE__) {
-    seed_database();
-    echo "Database seeded successfully.\n";
+    try {
+        seed_database();
+        echo "Database seeded successfully.\n";
+    } catch (RuntimeException $e) {
+        fwrite(STDERR, 'Seed error: ' . $e->getMessage() . PHP_EOL);
+        exit(1);
+    }
 }
